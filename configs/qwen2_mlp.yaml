@@ -1,0 +1,16 @@
+llm: Qwen/Qwen2-1.5B
+projector_type: mlp
+use_lora: false
+
+training:
+  epochs: 3
+  batch_size: 8
+  lr: 1.0e-4
+  num_workers: 2
+  max_audio_duration: 30.0
+  log_every: 50
+
+speech:
+  tokenizer: encodec
+  num_codebooks: 8
+  sample_rate: 24000

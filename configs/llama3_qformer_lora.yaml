@@ -1,0 +1,23 @@
+llm: meta-llama/Llama-3.2-3B
+projector_type: qformer
+projector_kwargs:
+  num_query_tokens: 32
+  num_heads: 8
+  num_layers: 2
+use_lora: true
+lora_rank: 16
+lora_alpha: 32.0
+load_4bit: true
+
+training:
+  epochs: 5
+  batch_size: 4
+  lr: 5.0e-5
+  num_workers: 4
+  max_audio_duration: 30.0
+  log_every: 100
+
+speech:
+  tokenizer: encodec
+  num_codebooks: 8
+  sample_rate: 24000
