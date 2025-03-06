@@ -2,10 +2,11 @@
 Cross-modal projector architectures for mapping speech representations
 to the LLM embedding space.
 
-Three designs:
+Four designs available:
   - LinearProjector: simple linear + LayerNorm (baseline)
-  - MLPProjector: 2-layer MLP (recommended for most cases)
-  - QFormerProjector: learnable query tokens à la InstructBLIP (higher quality, more params)
+  - MLPProjector: 2-layer MLP with GELU (recommended)
+  - DownsamplingMLPProjector: MLP with temporal reduction
+  - QFormerProjector: learnable query tokens with cross-attention
 """
 
 import math
@@ -28,13 +29,7 @@ class LinearProjector(nn.Module):
         self.norm = nn.LayerNorm(llm_dim)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            x: [B, T, D_speech]
-
-        Returns:
-            [B, T, D_llm]
-        """
+        """x: [B, T, D_speech] → [B, T, D_llm]"""
         return self.norm(self.proj(x))
 
 
@@ -64,10 +59,7 @@ class MLPProjector(nn.Module):
 class DownsamplingMLPProjector(nn.Module):
     """
     MLP projector with temporal downsampling.
-    Reduces the number of speech tokens passed to the LLM by
-    concatenating adjacent frames before projecting.
-
-    Useful when speech tokens are at 75Hz but LLMs prefer fewer tokens.
+    Concatenates adjacent frames before projecting, reducing sequence length.
     """
 
     def __init__(self, speech_dim: int, llm_dim: int, downsample_factor: int = 2):
@@ -84,33 +76,21 @@ class DownsamplingMLPProjector(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            x: [B, T, D_speech]
-
-        Returns:
-            [B, T//k, D_llm] where k is the downsample factor
-        """
+        """x: [B, T, D_speech] → [B, T//k, D_llm]"""
         B, T, D = x.shape
         k = self.downsample_factor
-        # pad to multiple of k
         if T % k != 0:
             pad = k - T % k
             x = F.pad(x, (0, 0, 0, pad))
             T = x.shape[1]
-        x = x.reshape(B, T // k, D * k)  # [B, T//k, D*k]
+        x = x.reshape(B, T // k, D * k)
         return self.net(x)
 
 
 class QFormerProjector(nn.Module):
     """
     Q-Former style projector with learnable query tokens.
-
-    Uses cross-attention to compress variable-length speech features
-    into a fixed number of LLM-compatible tokens. More expressive than
-    MLP, but requires more memory.
-
-    Based loosely on BLIP-2's Q-Former design, simplified.
+    Compresses speech to a fixed number of LLM-compatible tokens.
     """
 
     def __init__(
@@ -124,8 +104,8 @@ class QFormerProjector(nn.Module):
         super().__init__()
         self.num_query_tokens = num_query_tokens
         self.query_tokens = nn.Parameter(torch.randn(1, num_query_tokens, llm_dim))
+        nn.init.normal_(self.query_tokens, std=0.02)
 
-        # Cross-attention: queries attend to speech features
         self.cross_attn_layers = nn.ModuleList([
             nn.MultiheadAttention(llm_dim, num_heads, batch_first=True)
             for _ in range(num_layers)
@@ -140,8 +120,6 @@ class QFormerProjector(nn.Module):
             for _ in range(num_layers)
         ])
         self.ffn_norm_layers = nn.ModuleList([nn.LayerNorm(llm_dim) for _ in range(num_layers)])
-
-        # Project speech features to query dimension if needed
         self.speech_proj = nn.Linear(speech_dim, llm_dim) if speech_dim != llm_dim else nn.Identity()
 
     def forward(self, speech_feats: torch.Tensor) -> torch.Tensor:
@@ -153,8 +131,8 @@ class QFormerProjector(nn.Module):
             [B, num_query_tokens, D_llm]
         """
         B = speech_feats.shape[0]
-        kv = self.speech_proj(speech_feats)  # [B, T, D_llm]
-        q = self.query_tokens.expand(B, -1, -1)  # [B, N_q, D_llm]
+        kv = self.speech_proj(speech_feats)
+        q = self.query_tokens.expand(B, -1, -1)
 
         for cross_attn, norm, ffn, ffn_norm in zip(
             self.cross_attn_layers, self.norm_layers, self.ffn_layers, self.ffn_norm_layers
@@ -163,4 +141,4 @@ class QFormerProjector(nn.Module):
             q = norm(q + attn_out)
             q = ffn_norm(q + ffn(q))
 
-        return q  # [B, num_query_tokens, D_llm]
+        return q
